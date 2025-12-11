@@ -1,37 +1,61 @@
+// prevents TS errors
+declare var self: Worker;
 
 import { spawn } from 'node:child_process';
+import type { CamModel } from '../database/model/Cam';
 
-const MJPEG_STREAM_URL = '';
+export type WorkerMessage = {
+    type: 'LOG' | 'ERROR' | 'STATUS';
+    message: string;
+    data?: any;
+};
+
+const postMessage = (message: WorkerMessage) => self.postMessage(message);
+
+let config: CamModel | null = null;
 let frameCounter = 0;
-const FRAME_SAVE_INTERVAL = 1;
 
 function handleFrame(frameBuffer: Buffer) {
+    if (!config) return;
+
     frameCounter++;
 
     if (frameBuffer.length <= 1024) {
-        console.log(`[FRAME] Frame ignorado (tamanho pequeno): ${frameBuffer.length} bytes`);
+        postMessage({ type: 'LOG', message: `[${config.id}] Frame ignorado (tamanho pequeno): ${frameBuffer.length} bytes` });
         return;
     }
 
-    if (frameCounter % FRAME_SAVE_INTERVAL === 0) {
-        const filename = `${Date.now()}.jpg`;
+    if (frameCounter % config.frame_interval === 0) {
+        const filename = `./output/${config.id}/${config.id}-${Date.now()}.jpg`;
 
         try {
             Bun.write(filename, frameBuffer);
 
-            console.log(`✅ [SALVO] Frame ${frameCounter} salvo em: ${filename}. Tamanho: ${frameBuffer.length} bytes`);
+            postMessage({
+                type: 'STATUS',
+                message: `✅ [SALVO] Frame ${frameCounter} salvo em: ${filename}.`,
+                data: { filename, size: frameBuffer.length }
+            });
+
         } catch (error) {
-            console.error(`[ERRO AO SALVAR] Não foi possível salvar o arquivo ${filename}:`, error);
+            postMessage({
+                type: 'ERROR',
+                message: `[ERRO AO SALVAR] Não foi possível salvar o arquivo ${filename}.`,
+                data: error
+            });
         }
     } else {
-        console.log(`[FRAME] Frame capturado: ${frameCounter}. Não salvo.`);
+        postMessage({ type: 'LOG', message: `[${config.id}] Frame capturado: ${frameCounter}. Não salvo.` });
     }
 }
 
 function startStreamCapture() {
-    console.log(`[FFMPEG] Tentando conectar à stream MJPEG: ${MJPEG_STREAM_URL}`);
+    if (!config) return;
+
+    postMessage({ type: 'STATUS', message: `[FFMPEG] Tentando conectar à stream: ${config.url_stream}` });
+
     const ffmpegArgs = [
-        '-i', MJPEG_STREAM_URL,
+        '-i', config.url_stream,
         '-vcodec', 'mjpeg',
         '-q:v', '2',
         '-r', '1',
@@ -54,7 +78,6 @@ function startStreamCapture() {
                 if (endIndex > -1) {
                     const frameEndPos = endIndex + JPEG_END.length;
                     const frame = frameBuffer.subarray(0, frameEndPos);
-
                     handleFrame(frame);
 
                     frameBuffer = frameBuffer.subarray(frameEndPos);
@@ -77,23 +100,29 @@ function startStreamCapture() {
         ffmpeg.stderr.on('data', (data) => {
             const log = data.toString();
             if (log.toLowerCase().includes('error') || log.toLowerCase().includes('failed')) {
-                console.error(`[FFMPEG LOG ERROR]: ${log}`);
+                postMessage({ type: 'ERROR', message: `[FFMPEG LOG] ${config?.id}: ${log}` });
             }
         });
     }
 
     ffmpeg.on('close', (code) => {
         if (code !== 0) {
-            console.error(`[FFMPEG ERROR] Processo ffmpeg fechou com código ${code}. Tentando reiniciar em 5 segundos...`);
+            postMessage({ type: 'ERROR', message: `[FFMPEG] Processo fechou com código ${code}. Reiniciando em 5s...` });
             setTimeout(startStreamCapture, 5000);
         } else {
-            console.log('[FFMPEG] Processo ffmpeg terminou normalmente.');
+            postMessage({ type: 'STATUS', message: `[FFMPEG] Processo terminou normalmente.` });
         }
     });
 
     ffmpeg.on('error', (err) => {
-        console.error(`[FFMPEG CRITICAL ERROR] Falha ao iniciar o ffmpeg. Verifique se o ffmpeg está no PATH.`, err);
+        postMessage({ type: 'ERROR', message: `[CRITICAL] Falha ao iniciar ffmpeg. Verifique a instalação.`, data: err });
     });
 }
 
-startStreamCapture();
+self.onmessage = (event) => {
+    const initialConfig = event.data as CamModel;
+    if (initialConfig && initialConfig.url_stream) {
+        config = initialConfig;
+        startStreamCapture();
+    }
+};

@@ -8,5 +8,10 @@
   },
   "peerDependencies": {
     "typescript": "^5"
+  },
+  "dependencies": {
+    "@types/pg": "^8.16.0",
+    "pg": "^8.16.3",
+    "redis": "^5.10.0"
   }
 }
